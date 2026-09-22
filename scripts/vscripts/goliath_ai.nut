@@ -18,15 +18,20 @@ if (!("ConstantNamingConvention" in ROOT))
 }
 
 const CHAN_WEAPON = 1
+const MASK_ALL = -1
+const MASK_OPAQUE = 0x4081
 const MASK_SHOT = 0x46004003
 const MAX_COORD_FLOAT = 16384.0
 const NO_MISSION = 0
+const SF_BEAM_STARTON = 0x1
 const SF_TRIGGER_ALLOW_CLIENTS = 0x1
 const TICK_INTERVAL = 0.015
 ::CONTENTS_REDTEAM <- CONTENTS_TEAM1
 
+const INT32_MIN = -2147483648
 ::ATTRIBUTE_NOT_FOUND <- -444.4
 
+PrecacheModel("sprites/laserbeam.vmt")
 PrecacheScriptSound("Cart.Explode")
 PrecacheScriptSound("TFPlayer.FlameOut")
 
@@ -101,6 +106,21 @@ PrecacheScriptSound("TFPlayer.FlameOut")
 
 ::GoliathAI <-
 {
+	function NormExpInterp(A, B, f)
+	{
+		// 1.0 / (E - 1.0) = 0.581976712
+		return A + (B - A) * (exp(f) - 1.0) * 0.581976712
+	}
+
+	function GetEulerAnglesBetween(vec_a, vec_b)
+	{
+		local delta = vec_b - vec_a
+		return QAngle(
+			atan2(-delta.z, delta.Length2D()) * RAD2DEG,
+			atan2(delta.y, delta.x) * RAD2DEG
+		)
+	}
+
 	function CheckBotTags(bot)
 	{
 		if (bot.HasBotTag("bot_goliath"))
@@ -304,6 +324,8 @@ class GoliathAI.MainAttack
 
 	static WEAPON_COUNT = 3
 
+	AttackCooldown = 3.0 // TODO: Intended to be seconds to wait before selecting the next MainAttack.
+
 	constructor(bot, base_ai)
 	{
 		Goliath = bot
@@ -356,6 +378,35 @@ class GoliathAI.MainAttack
 	function GiveWeapon(classname, def_idx)
 	{
 		// TODO
+	}
+
+	function WithAttributes(item, attributes, func)
+	{
+		local original_values = array(attributes.len())
+		foreach (i, attrib_info in attributes)
+		{
+			local attribute = attrib_info[0]
+			local value = attrib_info[1]
+
+			original_values[i] = item.GetAttribute(attribute, ATTRIBUTE_NOT_FOUND)
+			if (value == null)
+				item.RemoveAttribute(attribute)
+			else
+				item.AddAttribute(attribute, value, 0.0)
+		}
+
+		func()
+
+		foreach (i, attrib_info in attributes)
+		{
+			local attribute = attrib_info[0]
+			local original_value = original_values[i]
+
+			if (original_value == ATTRIBUTE_NOT_FOUND)
+				item.RemoveAttribute(attribute)
+			else
+				item.AddAttribute(attribute, original_value, 0.0)
+		}
 	}
 
 	function WithAttribute(item, attribute, value, func)
@@ -443,7 +494,7 @@ class GoliathAI.ShotgunAttackAbstract extends GoliathAI.MainAttack
 		local trace =
 		{
 			start = Goliath.EyePosition(),
-			end = Goliath.GetOrigin() + (Goliath.EyeAngles().Forward() * MAX_COORD_FLOAT),
+			end = Goliath.EyePosition() + (Goliath.EyeAngles().Forward() * MAX_COORD_FLOAT),
 			mask = MASK_SHOT|CONTENTS_REDTEAM
 		}
 		TraceLineEx(trace)
@@ -629,6 +680,239 @@ class GoliathAI.ShotgunAttackNapalm extends GoliathAI.ShotgunAttackAbstract
 	}
 }
 
+class GoliathAI.ShotgunAttackRailgun extends GoliathAI.ShotgunAttackAbstract
+{
+	AttackCooldown = 0.0
+
+	RailgunTarget = null
+	TrackingBeam = null
+	AttackStartTime = -1.0
+
+	static MIN_TURN_RATE = 0.0
+	static MAX_TURN_RATE = 180.0
+	static FULL_TURN_RECP = 1.0 / 360.0
+	static SHOOT_TIME = 4.0
+	static SHOOT_TIME_RECP = 1.0 / 4.0
+	static BEAM_COLOUR = [0, 0, 255, 255]
+
+	function AwaitWeaponReadyThink()
+	{
+		if (Goliath.GetActiveWeapon() != Weapon)
+			return -1.0
+
+		if (NetProps.GetPropFloat(Weapon, "m_flNextPrimaryAttack") > Time())
+			return -1.0
+
+		if (!WeaponHasAmmo(Weapon))
+			return -1.0
+
+		local target = GetBiggestTargetableThreat()
+		if (target)
+		{
+			AttackCooldown = base.AttackCooldown
+			RailgunTarget = target
+			StartRailgunAttack()
+		}
+		else
+			End()
+
+		return null
+	}
+
+	function GetBiggestTargetableThreat()
+	{
+		local threat_info = BaseAI.GetRecentDamageFromThreats()
+		local top_threat = null
+		local top_damage = INT32_MIN
+
+		for (local i = MaxClients().tointeger(); i > 0; i--)
+		{
+			local player = PlayerInstanceFromIndex(i)
+			if (!player)
+				continue
+
+			if (player.IsBotOfType(TF_BOT_TYPE))
+				continue
+
+			if (!player.IsAlive())
+				continue
+
+			if (player in threat_info)
+				continue
+
+			// Add players who have done no damage to avoid skipping the attack where possible.
+			threat_info[player] <- 0
+		}
+
+		foreach (threat, recent_damage in threat_info)
+		{
+			if (!threat.IsPlayer())
+				continue
+
+			if (threat.IsBotOfType(TF_BOT_TYPE))
+				continue
+
+			if (!threat.IsAlive())
+				continue
+
+			if (threat.IsInvulnerable())
+				continue
+
+			if (threat.IsFullyInvisible())
+				continue
+
+			if (threat.InCond(TF_COND_DISGUISED))
+				continue
+
+			if (!BaseAI.IsLineOfSightClear(threat.GetCenter()))
+				continue
+
+			if (recent_damage > top_damage)
+				top_threat = threat
+		}
+
+		return top_threat
+	}
+
+	BeamWrapper = class
+	{
+		Beam = null
+
+		Colour = null
+		Width = 0.0
+		Start = null
+		End = null
+
+		function MakeBeam()
+		{
+			Beam = Entities.CreateByClassname("env_beam")
+			NetProps.SetPropBool(Beam, "m_bForcePurgeFixedupStrings", true)
+
+			Beam.SetModel("sprites/laserbeam.vmt")
+			Beam.KeyValueFromInt("spawnflags", SF_BEAM_STARTON)
+			Beam.AddEFlags(EFL_IN_SKYBOX)
+
+			SetBeamWidth(Width)
+			if (Colour)
+				SetBeamColour(Colour)
+
+			Beam.DispatchSpawn()
+
+			if (Start)
+				Beam.SetAbsOrigin(Start)
+
+			if (End)
+				SetBeamPoints(Start, End)
+		}
+
+		function SetEndPoint(end)
+		{
+			NetProps.SetPropVector(Beam, "m_vecEndPos", end)
+			End = end
+		}
+
+		function SetBeamWidth(width)
+		{
+			NetProps.SetPropFloat(Beam, "m_fWidth", width)
+			NetProps.SetPropFloat(Beam, "m_fEndWidth", width)
+			Width = width
+		}
+
+		function SetBeamColour(colour)
+		{
+			NetProps.SetPropInt(Beam, "m_clrRender",
+				colour[0] | (colour[1] << 8) | (colour[2] << 16) | (colour[3] << 24))
+			Colour = colour
+		}
+	}
+
+	function StartRailgunAttack()
+	{
+		AttackStartTime = Time()
+
+		TrackingBeam = BeamWrapper()
+		{
+			Colour = BEAM_COLOUR,
+			Start = Goliath.EyePosition(), // TODO: Probably is unchanging but we might need to make SetBeamPoints instead of SetEndPoint if not.
+			Width = 5.0
+		}
+		TrackingBeam.MakeBeam()
+
+		Goliath.SnapEyeAngles(GoliathAI.GetEulerAnglesBetween(Goliath.EyePosition(), RailgunTarget.GetCenter()))
+
+		GoliathAI.AddContextThink(Goliath, RailgunTracking.bindenv(this), "RailgunTracking")
+		GoliathAI.AddContextThink(Goliath, Fire.bindenv(this), "RailgunShoot", SHOOT_TIME)
+	}
+
+	function RailgunTracking()
+	{
+		local eye_pos = Goliath.EyePosition()
+		local target_pos = RailgunTarget.GetCenter()
+
+		local turn_rate = GoliathAI.NormExpInterp(MIN_TURN_RATE, MAX_TURN_RATE, (Time() - AttackStartTime) * SHOOT_TIME_RECP)
+
+		local current_angles = Goliath.EyeAngles()
+		local desired_angles = GoliathAI.GetEulerAnglesBetween(Goliath.EyePosition(), target_pos)
+
+		local new_angles = current_angles + (desired_angles - current_angles) * (turn_rate * FULL_TURN_RECP)
+
+		// TODO: If you can circle the bot fast enough once it accumulates a high enough turn rate,
+		//        it will snap to the other direction to track you (which looks weird).
+		//       Since it will be scale 35.0, this will be quite difficult to do so I don't really intend
+		//        on fixing it, but if someone else knows a simple fix, be my guest.
+		Goliath.SnapEyeAngles(new_angles)
+
+		local trace =
+		{
+			start = eye_pos,
+			end = eye_pos + (new_angles.Forward() * MAX_COORD_FLOAT),
+			mask = CONTENTS_IGNORE_NODRAW_OPAQUE|MASK_OPAQUE
+		}
+		TraceLineEx(trace)
+
+		if (!trace.hit)
+		{
+			trace.mask = MASK_ALL
+			TraceLineEx(trace)
+		}
+
+		TrackingBeam.SetEndPoint(trace.endpos)
+
+		return -1.0
+	}
+
+	function Fire()
+	{
+		GoliathAI.RemoveContextThink(Goliath, "RailgunTracking")
+		TrackingBeam.Beam.Destroy()
+
+		WithAttributes(Weapon,
+		[
+			["bullets per shot bonus", 0.1],
+			["weapon spread bonus", 0.0],
+			["projectile penetration", 10],
+			["damage bonus", 999999.9]
+		], function()
+		{
+			Weapon.PrimaryAttack()
+		})
+
+		// TODO: Effects here are placeholder.
+		EmitSoundEx(
+		{
+			sound_name = "Cart.Explode",
+			entity = Weapon,
+			sound_level = 255,
+			channel = CHAN_WEAPON,
+			filter_type = RECIPIENT_FILTER_GLOBAL
+		})
+
+		End()
+
+		return null
+	}
+}
+
 class GoliathAI.BaseAI
 {
 	Goliath = null
@@ -637,11 +921,17 @@ class GoliathAI.BaseAI
 	// Passive attacks (I think shoulder rockets are the only ones).
 	ShoulderRockets = null
 
+	DamageReceivedRememberFor = 4.0
+	DamageReceivedHistory = null // TODO: Write a deque container or something for this? Valve just uses a CUtlVector so maybe it's okay.
+
 	constructor(bot)
 	{
 		Goliath = bot
 
 		DisableNextbot()
+
+		DamageReceivedHistory = []
+		GoliathAI.AddContextThink(Goliath, ForgetOldDamageInstances.bindenv(this), "ForgetOldDamageInstances")
 
 		// TODO: Should write some kind of util that can collect game events from class instances.
 		local scope = Goliath.GetScriptScope()
@@ -649,6 +939,7 @@ class GoliathAI.BaseAI
 		scope.MyBaseAIEvents <- {}
 		scope.MyBaseAIEvents.OnGameEvent_player_death <- player_death.bindenv(this)
 		scope.MyBaseAIEvents.OnGameEvent_mvm_reset_stats <- mvm_reset_stats.bindenv(this)
+		scope.MyBaseAIEvents.OnGameEvent_player_hurt <- player_hurt.bindenv(this)
 		__CollectGameEventCallbacks(scope.MyBaseAIEvents)
 	}
 
@@ -700,6 +991,55 @@ class GoliathAI.BaseAI
 		Goliath.ClearBehaviorFlag(0x7FF /* ignore all */)
 		AddThinkToEnt(Goliath, null)
 		Goliath.TerminateScriptScope()
+	}
+
+	function IsLineOfSightClear(pos)
+	{
+		local trace =
+		{
+			start = Goliath.EyePosition(),
+			end = pos,
+			mask = CONTENTS_IGNORE_NODRAW_OPAQUE|MASK_OPAQUE
+		}
+		TraceLineEx(trace)
+
+		return !trace.hit
+	}
+
+	function GetRecentDamageFromThreats()
+	{
+		local threats_info_by_userid = {}
+		foreach (damage_info in DamageReceivedHistory)
+		{
+			try
+				threats_info_by_userid[damage_info.attacker] += damage_info.damageamount
+			catch (_)
+				threats_info_by_userid[damage_info.attacker] <- damage_info.damageamount
+		}
+
+		local threats_info_by_handle = {}
+		foreach (userid, damage in threats_info_by_userid)
+			threats_info_by_handle[GetPlayerFromUserID(userid)] <- damage
+
+		return threats_info_by_handle
+	}
+
+	function ForgetOldDamageInstances()
+	{
+		local now = Time()
+		for (local i = DamageReceivedHistory.len() - 1; i >= 0; i--)
+			if (now - DamageReceivedHistory[i].time > DamageReceivedRememberFor)
+				DamageReceivedHistory.remove(i)
+		return 0.1
+	}
+
+	function player_hurt(params)
+	{
+		if (GetPlayerFromUserID(params.userid) != Goliath)
+			return
+
+		params.time <- Time()
+		DamageReceivedHistory.push(params)
 	}
 
 	function player_death(params)

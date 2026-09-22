@@ -63,7 +63,6 @@ WaveSchedule
 			{
 				"move speed bonus" 0.001
 				"no_jump" 1
-				"override projectile type" -1
 			}
 		}
 	}
