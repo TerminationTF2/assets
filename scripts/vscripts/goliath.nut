@@ -59,7 +59,7 @@ const TFCOLLISION_GROUP_RESPAWNROOMS = 25
 		{ name = "pelvis", path = "models/bots/heavy_boss/base_pelvis.mdl",  attachment = "collision_pelvis" }
 	],
 
-	ROOT_MODEL = "models/bots/heavy_boss/bot_heavy_goliath.mdl"
+	ROOT_MODEL = "models/bots/heavy_boss/bot_heavy_goliath_1.1.mdl"
 }
 
 foreach (k,v in GoliathModels)
