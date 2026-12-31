@@ -40,27 +40,7 @@ PrecacheScriptSound("TFPlayer.FlameOut")
 // script TestMainAttack("ShotgunAttackNuke")
 ::TestMainAttack <- function(main_attack_name)
 {
-	local goliath = null
-
-	for (local i = MaxClients().tointeger(); i > 0; i--)
-	{
-		local player = PlayerInstanceFromIndex(i)
-		if (!player)
-			continue
-
-		if (!player.IsBotOfType(TF_BOT_TYPE))
-			continue
-
-		if (!player.IsAlive())
-			continue
-
-		if (player.HasBotTag("bot_goliath"))
-		{
-			goliath = player
-			break
-		}
-	}
-
+	local goliath = GoliathAI.Goliath
 	if (!goliath)
 	{
 		printl("Could not find bot_goliath.")
@@ -105,8 +85,24 @@ PrecacheScriptSound("TFPlayer.FlameOut")
 	base_ai.DoMainAttack(main_attack_class)
 }
 
+// script TestSequence("slam_both")
+::TestSequence <- function(sequence)
+{
+	local goliath = GoliathAI.Goliath
+
+	if (!goliath)
+	{
+		printl("Could not find bot_goliath.")
+		return
+	}
+
+	goliath.GetScriptScope().MyBaseAI.PlaySequence(sequence)
+}
+
 ::GoliathAI <-
 {
+	Goliath = null
+
 	function NormExpInterp(A, B, f)
 	{
 		// 1.0 / (E - 1.0) = 0.581976712
@@ -125,7 +121,10 @@ PrecacheScriptSound("TFPlayer.FlameOut")
 	function CheckBotTags(bot)
 	{
 		if (bot.HasBotTag("bot_goliath"))
+		{
 			BaseAI(bot)
+			Goliath = bot
+		}
 	}
 
 	function OnGameEvent_player_spawn(params)
