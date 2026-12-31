@@ -28,6 +28,7 @@ const SF_TRIGGER_ALLOW_CLIENTS = 0x1
 const TICK_INTERVAL = 0.015
 ::CONTENTS_REDTEAM <- CONTENTS_TEAM1
 
+const FLT_MIN = 1.175494e-38
 const INT32_MIN = -2147483648
 ::ATTRIBUTE_NOT_FOUND <- -444.4
 
@@ -1031,6 +1032,52 @@ class GoliathAI.BaseAI
 			if (now - DamageReceivedHistory[i].time > DamageReceivedRememberFor)
 				DamageReceivedHistory.remove(i)
 		return 0.1
+	}
+
+	function HideActiveWeapon()
+	{
+		local weapon = Goliath.GetActiveWeapon()
+		NetProps.SetPropBool(weapon, "m_bForcePurgeFixedupStrings", true)
+
+		weapon.ValidateScriptScope()
+		local m_fEffects_old = NetProps.GetPropInt(weapon, "m_fEffects")
+		weapon.GetScriptScope().m_fEffects_old <- m_fEffects_old
+
+		NetProps.SetPropInt(weapon, "m_fEffects", m_fEffects_old & ~(EF_BONEMERGE|EF_BONEMERGE_FASTCULL))
+		weapon.SetModelScale(FLT_MIN, -1.0)
+	}
+
+	function ShowActiveWeapon()
+	{
+		local weapon = Goliath.GetActiveWeapon()
+		NetProps.SetPropBool(weapon, "m_bForcePurgeFixedupStrings", true)
+
+		NetProps.SetPropInt(weapon, "m_fEffects", weapon.GetScriptScope().m_fEffects_old)
+		weapon.SetModelScale(1.0, -1.0)
+	}
+
+	function PlaySequence(sequence)
+	{
+		local id = Goliath.LookupSequence(sequence)
+
+		if (sequence.find("right") || sequence.find("both"))
+		{
+			// Hide Goliath's weapon if this animation uses the right hand.
+			if (id > -1)
+			{
+				local sequence_duration = Goliath.GetSequenceDuration(id)
+
+				HideActiveWeapon()
+				GoliathAI.AddContextThink(Goliath, ShowActiveWeapon.bindenv(this), "ShowActiveWeapon", sequence_duration)
+			}
+		}
+
+		// TODO: Any non-sigmod solution would be nice!
+		//       Failing that we will likely parent a wearable with the bot's model
+		//        for vanilla compat.
+		Goliath.AcceptInput("$PlaySequence", sequence, null, null)
+
+		return id
 	}
 
 	function player_hurt(params)
