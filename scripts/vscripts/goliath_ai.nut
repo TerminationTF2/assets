@@ -934,14 +934,8 @@ class GoliathAI.BaseAI
 		DamageReceivedHistory = []
 		GoliathAI.AddContextThink(Goliath, ForgetOldDamageInstances.bindenv(this), "ForgetOldDamageInstances")
 
-		// TODO: Should write some kind of util that can collect game events from class instances.
 		local scope = Goliath.GetScriptScope()
 		scope.MyBaseAI <- this
-		scope.MyBaseAIEvents <- {}
-		scope.MyBaseAIEvents.OnGameEvent_player_death <- player_death.bindenv(this)
-		scope.MyBaseAIEvents.OnGameEvent_mvm_reset_stats <- mvm_reset_stats.bindenv(this)
-		scope.MyBaseAIEvents.OnGameEvent_player_hurt <- player_hurt.bindenv(this)
-		__CollectGameEventCallbacks(scope.MyBaseAIEvents)
 	}
 
 	// Do some logic with an attribute set, then revert it.
@@ -1080,7 +1074,7 @@ class GoliathAI.BaseAI
 		return id
 	}
 
-	function player_hurt(params)
+	function OnGameEvent_player_hurt(params)
 	{
 		if (GetPlayerFromUserID(params.userid) != Goliath)
 			return
@@ -1089,7 +1083,7 @@ class GoliathAI.BaseAI
 		DamageReceivedHistory.push(params)
 	}
 
-	function player_death(params)
+	function OnGameEvent_player_death(params)
 	{
 		local bot = GetPlayerFromUserID(params.userid)
 		if (bot != Goliath)
@@ -1098,8 +1092,9 @@ class GoliathAI.BaseAI
 		Cleanup()
 	}
 
-	function mvm_reset_stats(_)
+	function OnGameEvent_mvm_reset_stats(_)
 	{
 		Cleanup()
 	}
 }
+Termination.Util.CollectEventsInClass(GoliathAI.BaseAI)

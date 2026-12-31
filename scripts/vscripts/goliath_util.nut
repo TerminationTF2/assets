@@ -136,6 +136,38 @@ function Termination::Util::GivePlayerAttachmentWearable(player, attachment, mod
 	return wearable
 }
 
+function Termination::Util::CollectEventsInClass(class_object)
+{
+	class_object.Events <- {}
+	class_object.InstanceEvents <- null
+
+	foreach (k, v in class_object)
+	{
+		if (typeof v != "function")
+			continue
+
+		if (!startswith(k, "OnGameEvent_") && !startswith(k, "OnScriptHook_"))
+			continue
+
+		class_object.Events[k] <- v
+	}
+
+	local function CollectInstanceEvents(...)
+	{
+		vargv.insert(0, this)
+		OriginalConstructor.acall(vargv)
+
+		InstanceEvents = {}
+		foreach (k, v in Events)
+			InstanceEvents[k] <- v.bindenv(this)
+
+		__CollectGameEventCallbacks(InstanceEvents)
+	}
+
+	class_object.OriginalConstructor <- ("constructor" in class_object) ? class_object.constructor : dummy
+	class_object.constructor <- CollectInstanceEvents
+}
+
 class Termination.Util.AttachmentPoint
 {
 	Player = null
