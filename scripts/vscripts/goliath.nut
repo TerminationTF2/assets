@@ -70,32 +70,6 @@ foreach (k,v in GoliathModels)
 	else if (k == "ROOT_MODEL")
 		PrecacheModel(v)
 
-function ROOT::PrintTable(table, indent = 0)
-{
-	local prefix = "";
-	for (local i = 0; i < indent; i++)
-		prefix += "  ";
-
-	foreach (key, value in table)
-	{
-		if (typeof value == "table")
-		{
-			printl(prefix + key + ":");
-			PrintTable(value, indent + 1);
-		}
-		else if (typeof value == "array")
-		{
-			printl(prefix + key + ": [array len=" + value.len() + "]");
-			foreach (i, v in value)
-				printl(prefix + "  [" + i + "] = " + v);
-		}
-		else
-		{
-			printl(prefix + key + " = " + value);
-		}
-	}
-}
-
 ::Termination <-
 {
 	USE_TEMP_SPAWN = true
